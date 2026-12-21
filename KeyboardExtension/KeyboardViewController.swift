@@ -54,7 +54,11 @@ final class KeyboardViewController: UIInputViewController {
     private var suggestionButtons: [UIButton] = []
     private var letterButtons: [UIButton] = []
     private weak var shiftButton: UIButton?
+    private weak var returnButton: UIButton?
     private var rowsStack: UIStackView!
+    private var heightConstraint: NSLayoutConstraint?
+    private var lastAppliedTheme: KeyboardTheme?
+    private var aiTask: Task<Void, Never>?
 
     /// Toolbar actions, in the same order as AcidKeyboard Mobile.
     /// Rephrase uses the tone chosen in the host app / SharedSettings.
@@ -142,7 +146,34 @@ final class KeyboardViewController: UIInputViewController {
         super.viewWillAppear(animated)
         // Pick up theme/tone changes made in the host app.
         applyTheme()
+        // Respect the field: no auto-capital in email/URL/code fields.
+        if textDocumentProxy.autocapitalizationType == .none {
+            isShifted = false
+            isCapsLocked = false
+            refreshKeyLabels()
+        }
+        updateReturnKey()
         updateSuggestions()
+    }
+
+    override func viewWillDisappear(_ animated: Bool) {
+        super.viewWillDisappear(animated)
+        // Never let a repeat-delete or a late AI result act on
+        // whatever field/app the user moved to.
+        deleteTimer?.invalidate()
+        deleteTimer = nil
+        aiTask?.cancel()
+        aiTask = nil
+    }
+
+    override func viewWillLayoutSubviews() {
+        super.viewWillLayoutSubviews()
+        // Shorter in landscape so the keyboard does not cover the
+        // whole screen; full height in portrait.
+        let target: CGFloat = view.bounds.width > view.bounds.height ? 262 : 352
+        if let heightConstraint, abs(heightConstraint.constant - target) > 1 {
+            heightConstraint.constant = target
+        }
     }
 
     override func textDidChange(_ textInput: UITextInput?) {
@@ -169,6 +200,7 @@ final class KeyboardViewController: UIInputViewController {
             toItem: nil, attribute: .notAnAttribute,
             multiplier: 1, constant: 352)
         height.priority = .defaultHigh
+        heightConstraint = height
         view.addConstraint(height)
 
         // Scrollable AI toolbar: 8 actions + Undo + theme + spinner.
@@ -222,6 +254,9 @@ final class KeyboardViewController: UIInputViewController {
 
         statusLabel.font = .systemFont(ofSize: 12)
         statusLabel.numberOfLines = 1
+        statusLabel.adjustsFontSizeToFitWidth = true
+        statusLabel.minimumScaleFactor = 0.75
+        statusLabel.lineBreakMode = .byTruncatingTail
         statusLabel.text = "Type, then tap Grammar, Rephrase or another AI tool."
 
         rowsStack = UIStackView()
@@ -249,6 +284,14 @@ final class KeyboardViewController: UIInputViewController {
 
     /// Restyles everything for the persisted theme and rebuilds keys.
     private func applyTheme() {
+        // Rebuilding ~50 key buttons on every appearance is wasteful
+        // in a memory-limited extension; only restyle on a change.
+        if lastAppliedTheme == SharedSettings.theme,
+           rowsStack != nil, !rowsStack.arrangedSubviews.isEmpty {
+            refreshKeyLabels()
+            return
+        }
+        lastAppliedTheme = SharedSettings.theme
         let palette = self.palette
         view.backgroundColor = palette.background
         statusLabel.textColor = palette.text.withAlphaComponent(0.65)
@@ -341,7 +384,10 @@ final class KeyboardViewController: UIInputViewController {
         bottom.addArrangedSubview(space)
         space.widthAnchor.constraint(greaterThanOrEqualToConstant: 120).isActive = true
 
-        bottom.addArrangedSubview(specialKey(title: "return", action: #selector(returnTapped)))
+        let returnKey = specialKey(title: "return", action: #selector(returnTapped))
+        returnButton = returnKey
+        bottom.addArrangedSubview(returnKey)
+        updateReturnKey()
         rowsStack.addArrangedSubview(bottom)
     }
 
@@ -352,10 +398,6 @@ final class KeyboardViewController: UIInputViewController {
         button.setTitleColor(palette.text, for: .normal)
         button.backgroundColor = palette.key
         button.layer.cornerRadius = 6
-        button.layer.shadowColor = UIColor.black.cgColor
-        button.layer.shadowOpacity = 0.2
-        button.layer.shadowOffset = CGSize(width: 0, height: 1)
-        button.layer.shadowRadius = 0
         button.accessibilityLabel = character
         button.addTarget(self, action: #selector(characterTapped(_:)), for: .touchUpInside)
         if character.count == 1, let scalar = character.unicodeScalars.first,
@@ -389,6 +431,23 @@ final class KeyboardViewController: UIInputViewController {
             shiftButton.setTitleColor(
                 (isShifted || isCapsLocked) ? .white : palette.text, for: .normal)
         }
+    }
+
+    private func updateReturnKey() {
+        guard let returnButton else { return }
+        let title: String
+        switch textDocumentProxy.returnKeyType {
+        case .search: title = "search"
+        case .go: title = "go"
+        case .send: title = "send"
+        case .done: title = "done"
+        case .next: title = "next"
+        case .join: title = "join"
+        case .route: title = "route"
+        case .emergencyCall: title = "call"
+        default: title = "return"
+        }
+        returnButton.setTitle(title, for: .normal)
     }
 
     // MARK: - Typing actions
@@ -451,6 +510,22 @@ final class KeyboardViewController: UIInputViewController {
     }
 
     @objc private func spaceTapped() {
+        // Double-space after a word ends the sentence, like the
+        // system keyboard: "hello  " becomes "hello. ".
+        let before = textDocumentProxy.documentContextBeforeInput ?? ""
+        if before.hasSuffix(" ") {
+            let trimmed = before.dropLast()
+            if let last = trimmed.last, last.isLetter || last.isNumber {
+                textDocumentProxy.deleteBackward()
+                textDocumentProxy.insertText(". ")
+                if !isCapsLocked {
+                    isShifted = true
+                    refreshKeyLabels()
+                }
+                scheduleSuggestionUpdate()
+                return
+            }
+        }
         textDocumentProxy.insertText(" ")
         scheduleSuggestionUpdate()
     }
@@ -535,8 +610,9 @@ final class KeyboardViewController: UIInputViewController {
             for suffix in ["s", "ing", "ed"] where suggestions.count < 3 {
                 suggestions.append(lower + suffix)
             }
-            // Match the capitalisation the user started with.
-            if let first = partial.first, first.isUppercase {
+            // Match the capitalisation the user started with, or
+            // the Shift state at the start of a sentence.
+            if (partial.first?.isUppercase ?? false) || isShifted || isCapsLocked {
                 suggestions = suggestions.map {
                     $0.prefix(1).uppercased() + $0.dropFirst()
                 }
@@ -638,10 +714,10 @@ final class KeyboardViewController: UIInputViewController {
 
     /// The text to rewrite: the selection if there is one, otherwise
     /// the current paragraph before the cursor.
-    private func targetText() -> (text: String, deleteCount: Int, isSelection: Bool)? {
+    private func targetText() -> (text: String, deleteCount: Int, isSelection: Bool, paragraph: String)? {
         if let selected = textDocumentProxy.selectedText,
            !selected.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-            return (selected, 0, true)
+            return (selected, 0, true, selected)
         }
         let before = textDocumentProxy.documentContextBeforeInput ?? ""
         // Only rewrite the last paragraph, not the whole document.
@@ -655,7 +731,7 @@ final class KeyboardViewController: UIInputViewController {
         guard !trimmed.isEmpty else { return nil }
         // Delete exactly the paragraph (including its leading spaces),
         // so the replacement lands in the same place.
-        return (trimmed, paragraph.count, false)
+        return (trimmed, paragraph.count, false, paragraph)
     }
 
     private func runAI(action: AIAction) {
@@ -673,23 +749,49 @@ final class KeyboardViewController: UIInputViewController {
         setBusy(true)
         setStatus("\(action.title): working on it…")
 
-        Task { @MainActor in
+        aiTask = Task { @MainActor in
             do {
                 let result = try await AIRephraseService().process(text: target.text, action: action)
+                // The user may have typed or moved the cursor while
+                // waiting. Only replace if the exact original text
+                // is still where we left it — never delete blindly.
+                let stillCurrent: Bool
+                if target.isSelection {
+                    stillCurrent = textDocumentProxy.selectedText == target.text
+                } else {
+                    let before = textDocumentProxy.documentContextBeforeInput ?? ""
+                    stillCurrent = before.hasSuffix(target.paragraph)
+                }
+                guard stillCurrent else {
+                    setStatus("Text changed while working, so I left it untouched. Tap the AI tool again.")
+                    setBusy(false)
+                    scheduleSuggestionUpdate()
+                    return
+                }
                 if result == target.text {
                     setStatus("Already looks good — no changes needed.")
-                } else {
-                    if !target.isSelection {
-                        for _ in 0..<target.deleteCount {
-                            textDocumentProxy.deleteBackward()
-                        }
-                    }
+                } else if target.isSelection {
                     textDocumentProxy.insertText(result)
                     lastOriginal = target.text
                     lastReplacement = result
                     undoButton.isHidden = false
                     setStatus("Done. Tap Undo to restore the original.")
+                } else {
+                    // Preserve the paragraph's leading/trailing spaces.
+                    let leading = String(target.paragraph.prefix { $0 == " " })
+                    let trailing = String(target.paragraph.reversed().prefix { $0 == " " })
+                    let replacement = leading + result + trailing
+                    for _ in 0..<target.deleteCount {
+                        textDocumentProxy.deleteBackward()
+                    }
+                    textDocumentProxy.insertText(replacement)
+                    lastOriginal = target.paragraph
+                    lastReplacement = replacement
+                    undoButton.isHidden = false
+                    setStatus("Done. Tap Undo to restore the original.")
                 }
+            } catch is CancellationError {
+                // Keyboard was dismissed; do nothing.
             } catch {
                 setStatus((error as? LocalizedError)?.errorDescription ?? error.localizedDescription)
             }
@@ -700,6 +802,13 @@ final class KeyboardViewController: UIInputViewController {
 
     @objc private func undoTapped() {
         guard let original = lastOriginal, let replacement = lastReplacement else { return }
+        // Only undo if the replacement is still right before the
+        // cursor; otherwise we would delete the user's newer text.
+        let before = textDocumentProxy.documentContextBeforeInput ?? ""
+        guard before.hasSuffix(replacement) else {
+            setStatus("Place the cursor right after the rewritten text to undo.")
+            return
+        }
         for _ in 0..<replacement.count {
             textDocumentProxy.deleteBackward()
         }
@@ -716,6 +825,7 @@ final class KeyboardViewController: UIInputViewController {
         for button in aiButtons {
             button.isEnabled = !busy
         }
+        undoButton.isEnabled = !busy
         if busy { spinner.startAnimating() } else { spinner.stopAnimating() }
     }
 
