@@ -37,9 +37,8 @@ disabled in password fields.
 - An **Apple ID** — a free account works for installing on your own
   phone (the app then needs re-signing every 7 days; a paid Apple
   Developer account, $99/yr, removes that limit)
-- An **API key** for an OpenAI-compatible service
-  (e.g. from platform.openai.com). A small model like `gpt-4o-mini`
-  costs a fraction of a cent per rewrite.
+- An **API key** for an OpenAI-compatible service, such as OpenAI
+  (`gpt-4o-mini` costs a fraction of a cent per rewrite).
 
 ## No Mac? Build in the cloud, sideload from Windows
 
@@ -101,9 +100,9 @@ TestFlight.
 
 ## Turn it on
 
-1. Open the **AcidKeyboard** app once and paste your **API key**
-   (endpoint and model are pre-filled for OpenAI). Tap **Save**,
-   then try the built-in test box to confirm the key works.
+1. Open the **AcidKeyboard** app once, paste your **API key**, and
+   tap **Save**. Then try the built-in test box to confirm the key
+   works.
 2. iPhone **Settings → General → Keyboard → Keyboards →
    Add New Keyboard… → AcidKeyboard**.
 3. Tap **AcidKeyboard** in that list and turn on
