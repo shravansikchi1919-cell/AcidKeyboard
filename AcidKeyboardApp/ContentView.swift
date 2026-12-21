@@ -11,6 +11,7 @@ struct ContentView: View {
     @State private var testOutput = ""
     @State private var isBusy = false
     @State private var errorMessage: String?
+    @State private var savedMessage: String?
 
     var body: some View {
         NavigationStack {
@@ -20,7 +21,7 @@ struct ContentView: View {
                     Text("Then tap AcidKeyboard in that list and turn on Allow Full Access. Full Access is what lets the keyboard reach the AI service; your text is only sent when you tap an AI tool on the keyboard.")
                         .font(.footnote)
                         .foregroundStyle(.secondary)
-                    Button("Open Settings") {
+                    Button("Open iPhone Settings") {
                         if let url = URL(string: UIApplication.openSettingsURLString) {
                             UIApplication.shared.open(url)
                         }
@@ -42,6 +43,11 @@ struct ContentView: View {
                         .font(.footnote)
                         .foregroundStyle(.secondary)
                     Button("Save") { save() }
+                    if let savedMessage {
+                        Text(savedMessage)
+                            .font(.footnote)
+                            .foregroundStyle(.green)
+                    }
                 }
 
                 Section("3. Default rephrase tone") {
@@ -114,18 +120,33 @@ struct ContentView: View {
                 }
             }
             .navigationTitle("AcidKeyboard")
+            .onAppear {
+                // Reflect theme/tone changes made from the keyboard.
+                theme = SharedSettings.theme
+                tone = SharedSettings.tone
+            }
         }
     }
 
     private func save() {
-        SharedSettings.endpoint = endpoint.trimmingCharacters(in: .whitespaces)
-        SharedSettings.model = model.trimmingCharacters(in: .whitespaces)
-        SharedSettings.apiKey = apiKey.trimmingCharacters(in: .whitespaces)
+        endpoint = endpoint.trimmingCharacters(in: .whitespacesAndNewlines)
+        model = model.trimmingCharacters(in: .whitespacesAndNewlines)
+        apiKey = apiKey.trimmingCharacters(in: .whitespacesAndNewlines)
+        SharedSettings.endpoint = endpoint
+        SharedSettings.model = model
+        SharedSettings.apiKey = apiKey
         SharedSettings.tone = tone
         SharedSettings.theme = theme
+        savedMessage = apiKey.isEmpty
+            ? "Saved. Add your API key above, then tap Save again."
+            : "Saved. Your keyboard will use these settings."
     }
 
     private func run(_ action: AIAction) {
+        guard !testInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+            errorMessage = "Type a sentence to test first."
+            return
+        }
         save()
         isBusy = true
         errorMessage = nil
